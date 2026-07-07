@@ -59,6 +59,43 @@ def list_resource_groups() -> List[str]:
     except subprocess.CalledProcessError as e:
         raise AWSCLIError(f"Failed to list AWS resource groups: {e.stderr or e.stdout}") from e
 
+def get_ec2_cpu_utilization(instance_id: str) -> str:
+    """Queries AWS CloudWatch for average CPU utilization of an EC2 instance over the last 24 hours."""
+    if MOCK_AWS:
+        if instance_id == "dev-app-server":
+            return "1.5%"
+        elif instance_id == "prod-web-server1":
+            return "7.2%"
+        return "1.5%"
+    try:
+        from datetime import datetime, timedelta
+        now = datetime.utcnow()
+        start = (now - timedelta(days=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        end = now.strftime("%Y-%m-%dT%H:%M:%SZ")
+        
+        cmd = [
+            "aws", "cloudwatch", "get-metric-statistics",
+            "--namespace", "AWS/EC2",
+            "--metric-name", "CPUUtilization",
+            "--dimensions", f"Name=InstanceId,Value={instance_id}",
+            "--start-time", start,
+            "--end-time", end,
+            "--period", "86400",
+            "--statistics", "Average",
+            "--output", "json"
+        ]
+        
+        result = subprocess.run(cmd, capture_output=True, text=True, check=True)
+        data = json.loads(result.stdout)
+        datapoints = data.get("Datapoints", [])
+        if datapoints:
+            avg_cpu = datapoints[0].get("Average", 0.0)
+            return f"{avg_cpu:.1f}%"
+        return "N/A"
+    except Exception as e:
+        print(f"Failed to fetch CloudWatch CPU utilization for {instance_id}: {e}")
+        return "N/A"
+
 def scan_resource_group(group_name: str) -> List[Dict[str, Any]]:
     """Scans all resources in a specified AWS resource group and parses details."""
     check_aws_cli()
@@ -152,13 +189,17 @@ def scan_resource_group(group_name: str) -> List[Dict[str, Any]]:
                 if "/" in parts[-1]:
                     res_name = parts[-1].split("/")[-1]
             
+            tags = {}
+            if res_type == "AWS::EC2::Instance":
+                tags["CPU-Utilization-Avg"] = get_ec2_cpu_utilization(res_name)
+            
             parsed_resources.append({
                 "id": arn,
                 "name": res_name,
                 "type": res_type,
                 "location": parts[3] or "us-east-1",
                 "sku": "N/A",
-                "tags": {}
+                "tags": tags
             })
             
         return parsed_resources
